@@ -1,0 +1,46 @@
+name: Build and Release Panda Macro
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run unit tests
+        run: |
+          python -X utf8 -W error::RuntimeWarning tests/test_v12_features.py
+          python -X utf8 -W error::RuntimeWarning tests/test_updater.py
+          python -X utf8 -W error::RuntimeWarning tests/test_panda_features.py
+          python -X utf8 -W error::RuntimeWarning tests/test_image_search.py
+          python -X utf8 -W error::RuntimeWarning tests/test_edit_and_record.py
+          python -X utf8 -W error::RuntimeWarning tests/test_app_tracking.py
+
+      - name: Build PandaMacro.exe
+        run: cmd /c build.bat
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/PandaMacro.exe
+          generate_release_notes: true
