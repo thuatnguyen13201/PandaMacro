@@ -152,8 +152,9 @@ def test_per_macro_hotkey():
 
 
 def test_one_click_update_and_mainwindow():
-    check("Phiên bản & repo mặc định: v1.2.0 & thuatnguyen13201/PandaMacro",
-          APP_VERSION == "1.2.0" and DEFAULT_UPDATE_REPO == "thuatnguyen13201/PandaMacro")
+    from utils.updater import parse_version
+    check("Phiên bản & repo mặc định: >= v1.2.0 & thuatnguyen13201/PandaMacro",
+          parse_version(APP_VERSION) >= (1, 2, 0) and DEFAULT_UPDATE_REPO == "thuatnguyen13201/PandaMacro")
 
     import os
     old_appdata = os.environ.get("APPDATA")

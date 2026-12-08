@@ -187,6 +187,14 @@ def draw_icon(p: QPainter, name: str, rect: QRectF, color: QColor, stroke: float
         path.cubicTo(5.2, 10, 4.5, 17.5, 9.5, 18)
         path.lineTo(15, 18)
         p.drawPath(path)
+    elif name == "branch":
+        p.drawEllipse(QPointF(6.5, 6), 2.1, 2.1)
+        p.drawEllipse(QPointF(6.5, 18), 2.1, 2.1)
+        p.drawEllipse(QPointF(17.5, 12), 2.1, 2.1)
+        p.drawLine(QPointF(6.5, 8.2), QPointF(6.5, 15.8))
+        path = QPainterPath(QPointF(8.6, 6.2))
+        path.cubicTo(13, 6.2, 13, 12, 15.3, 12)
+        p.drawPath(path)
     p.restore()
 
 

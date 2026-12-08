@@ -26,7 +26,7 @@ from ui.coord_picker import CoordDialog, TextActionDialog
 from ui.event_table import EventPanel
 from ui.floating_bar import FloatingMiniBar
 from ui.icons import logo_icon, make_icon
-from ui.image_dialog import ImageActionDialog
+from ui.image_dialog import GotoActionDialog, ImageActionDialog
 from ui.macro_list import MacroListPanel
 from ui.record_dialog import RecordTargetDialog
 from ui.settings_dialog import SettingsDialog
@@ -317,6 +317,8 @@ class MainWindow(QMainWindow):
         ep.pick_coord_requested.connect(self._pick_coord_action)
         ep.add_text_requested.connect(self._add_text_action)
         ep.edit_text_requested.connect(self._edit_text_action)
+        ep.add_goto_requested.connect(self._add_goto_action)
+        ep.edit_goto_requested.connect(self._edit_goto_action)
         ep.play_from_requested.connect(lambda row: self.start_playback(from_hotkey=False, start_index=row))
         ep.clean_moves_requested.connect(self._clean_mouse_moves)
         ep.status_hint.connect(lambda msg: self.toast_msg(msg, "info", 2000))
@@ -739,10 +741,31 @@ class MainWindow(QMainWindow):
         if ok:
             self.event_panel.model.set_delay_rows(rows, value)
 
+    def _step_choices(self) -> list[tuple[int, str]]:
+        """Danh sách (số bước 1-based, mô tả ngắn) của macro đang chọn để gợi ý khi nhảy bước."""
+        rows = self.event_panel.model._rows
+        out: list[tuple[int, str]] = []
+        for idx, r in enumerate(rows):
+            desc = f"{r[3]} — {r[4]}" if r[4] else r[3]
+            if len(desc) > 54:
+                desc = desc[:51] + "…"
+            out.append((idx + 1, desc))
+        return out
+
+    def _macro_choices(self) -> list[tuple[str, str]]:
+        """Danh sách macro khác trong thư viện để chạy khi rẽ nhánh."""
+        cur_id = self.current.id if self.current else ""
+        return [
+            (m.id, f"{m.name} ({m.count} bước)")
+            for m in self.store.sorted()
+            if m.id != cur_id
+        ]
+
     def _add_image_action(self, wait_preset: bool = False) -> None:
         if self.state != "idle" or not self.current:
             return
-        dlg = ImageActionDialog(event=None, main_window=self, wait_preset=wait_preset, parent=self)
+        dlg = ImageActionDialog(event=None, main_window=self, wait_preset=wait_preset,
+                                step_choices=self._step_choices(), macro_choices=self._macro_choices(), parent=self)
         if dlg.exec() == dlg.DialogCode.Accepted:
             ev = dlg.result_event()
             rows = self.event_panel.selected_rows()
@@ -757,11 +780,36 @@ class MainWindow(QMainWindow):
             return
         if not (0 <= row < len(self.current.events)) or self.current.events[row]["t"] != "img":
             return
-        dlg = ImageActionDialog(event=self.current.events[row], main_window=self, parent=self)
+        dlg = ImageActionDialog(event=self.current.events[row], main_window=self,
+                                step_choices=self._step_choices(), macro_choices=self._macro_choices(), parent=self)
         if dlg.exec() == dlg.DialogCode.Accepted:
             self.event_panel.model.update_event(row, dlg.result_event())
             self.event_panel.select_source_rows([row])
             self.toast_msg("Đã cập nhật thao tác tìm hình ảnh.", "success", 2500)
+
+    def _add_goto_action(self) -> None:
+        if self.state != "idle" or not self.current:
+            return
+        dlg = GotoActionDialog(event=None, step_choices=self._step_choices(),
+                               macro_choices=self._macro_choices(), parent=self)
+        if dlg.exec() == dlg.DialogCode.Accepted:
+            rows = self.event_panel.selected_rows()
+            pos = rows[-1] + 1 if rows else len(self.event_panel.model.events)
+            row = self.event_panel.model.insert_event(pos, dlg.result_event())
+            self.event_panel.select_source_rows([row])
+            self.toast_msg("Đã thêm bước chuyển / rẽ nhánh.", "success", 2500)
+
+    def _edit_goto_action(self, row: int) -> None:
+        if self.state != "idle" or not self.current:
+            return
+        if not (0 <= row < len(self.current.events)) or self.current.events[row]["t"] != "goto":
+            return
+        dlg = GotoActionDialog(event=self.current.events[row], step_choices=self._step_choices(),
+                               macro_choices=self._macro_choices(), parent=self)
+        if dlg.exec() == dlg.DialogCode.Accepted:
+            self.event_panel.model.update_event(row, dlg.result_event())
+            self.event_panel.select_source_rows([row])
+            self.toast_msg("Đã cập nhật bước chuyển / rẽ nhánh.", "success", 2500)
 
     def _pick_coord_action(self, row: int) -> None:
         if self.state != "idle" or not self.current:
@@ -1020,19 +1068,7 @@ class MainWindow(QMainWindow):
             return
         self._flush_save()
         play_events = m.events
-        if start_index > 0 and start_index < len(m.events):
-            # Giữ lại bước chuyển ứng dụng gần nhất trước start_index để vẫn kích hoạt đúng cửa sổ đích.
-            prefix = []
-            for ev in reversed(m.events[:start_index]):
-                if ev.get("t") == "app":
-                    e_copy = dict(ev)
-                    e_copy["d"] = 0.0
-                    prefix = [e_copy]
-                    break
-            tail = [dict(e) for e in m.events[start_index:]]
-            if tail:
-                tail[0]["d"] = 0.0
-            play_events = prefix + tail
+        valid_start = start_index if 0 < start_index < len(m.events) else 0
         transform = None
         cur = list(w.virtual_screen())
         if m.screen != cur and m.screen[2] > 0 and m.screen[3] > 0:
@@ -1069,11 +1105,12 @@ class MainWindow(QMainWindow):
         delay = int(s["start_delay"])
         opts = PlaybackOptions(speed=float(s["play_speed"]), repeat=repeat, start_delay=delay,
                                esc_emergency=bool(s["esc_emergency"]), transform=transform,
-                               follow_app=bool(s["follow_target_app"]))
+                               follow_app=bool(s["follow_target_app"]), start_index=valid_start)
         self._play_repeat = repeat
         self._play_loop = 0
         self._last_loop_summary = ""
-        player = Player(play_events, opts, self)
+        macros_map = {mid: (mc.name, [dict(e) for e in mc.events]) for mid, mc in self.store.macros.items()}
+        player = Player(play_events, opts, self, macros_map=macros_map)
         player.countdown.connect(self._on_countdown)
         player.loop_changed.connect(self._on_loop_changed)
         player.progress.connect(self._on_progress)

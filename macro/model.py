@@ -12,16 +12,35 @@ from utils.keynames import MODIFIER_SHORT, MODIFIER_VKS, vk_name
 FORMAT_ID = "pandamacro"
 COMPAT_FORMAT_IDS = {"pandamacro", "vietmacro"}
 FORMAT_VERSION = 1
-EVENT_TYPES = {"move", "md", "mu", "wheel", "kd", "ku", "wait", "img", "app", "text"}
+EVENT_TYPES = {"move", "md", "mu", "wheel", "kd", "ku", "wait", "img", "app", "text", "goto"}
 BUTTON_NAMES = {"left": "trái", "right": "phải", "middle": "giữa", "x1": "phụ 1", "x2": "phụ 2"}
 IMAGE_ACTIONS = {
     "click_left": "Nhấp chuột trái",
     "double_click": "Nhấp đúp chuột trái",
     "click_right": "Nhấp chuột phải",
     "move": "Di chuyển chuột tới hình",
-    "wait_only": "Chờ xuất hiện rồi chạy bước tiếp theo",
+    "wait_only": "Chỉ kiểm tra / chờ (không bấm chuột)",
 }
-IMAGE_FAIL_MODES = {"stop": "Dừng phát", "skip": "Bỏ qua"}
+IMAGE_FOUND_MODES = {
+    "next": "Chạy bước tiếp theo",
+    "jump": "Nhảy tới bước số…",
+    "run_macro": "Chạy macro khác…",
+    "end_loop": "Kết thúc vòng lặp hiện tại",
+    "stop": "Dừng phát macro",
+}
+IMAGE_FAIL_MODES = {
+    "stop": "Dừng phát",
+    "skip": "Bỏ qua",
+    "jump": "Nhảy tới bước số…",
+    "run_macro": "Chạy macro khác…",
+    "end_loop": "Kết thúc vòng lặp hiện tại",
+}
+GOTO_MODES = {
+    "jump": "Nhảy tới bước số…",
+    "run_macro": "Chạy macro khác…",
+    "end_loop": "Kết thúc vòng lặp hiện tại",
+    "stop": "Dừng phát macro",
+}
 
 
 class MacroFormatError(ValueError):
@@ -153,6 +172,9 @@ def validate_event(ev, index: int) -> dict:
             on_fail = ev.get("on_fail", "stop")
             if on_fail not in IMAGE_FAIL_MODES:
                 raise MacroFormatError(f"{where} có chế độ xử lý khi không thấy hình không hợp lệ.")
+            on_found = ev.get("on_found", "next")
+            if on_found not in IMAGE_FOUND_MODES:
+                raise MacroFormatError(f"{where} có nhánh xử lý khi tìm thấy hình không hợp lệ.")
             out["img"] = img_b64
             out["label"] = str(ev.get("label") or "")[:80]
             out["w"] = max(1, int(ev.get("w", 1)))
@@ -161,6 +183,26 @@ def validate_event(ev, index: int) -> dict:
             out["conf"] = round(min(max(float(ev.get("conf", 0.85)), 0.5), 1.0), 2)
             out["timeout"] = round(min(max(float(ev.get("timeout", 10.0)), 0.0), 300.0), 1)
             out["on_fail"] = on_fail
+            if on_found != "next":
+                out["on_found"] = on_found
+            if on_found == "jump":
+                out["found_step"] = max(1, int(ev.get("found_step", 1)))
+            elif on_found == "run_macro":
+                fm = str(ev.get("found_macro") or "").strip()
+                if not fm:
+                    raise MacroFormatError(f"{where} thiếu macro đích khi tìm thấy hình.")
+                out["found_macro"] = fm[:64]
+                if ev.get("found_macro_name"):
+                    out["found_macro_name"] = str(ev["found_macro_name"])[:120]
+            if on_fail == "jump":
+                out["fail_step"] = max(1, int(ev.get("fail_step", 1)))
+            elif on_fail == "run_macro":
+                xm = str(ev.get("fail_macro") or "").strip()
+                if not xm:
+                    raise MacroFormatError(f"{where} thiếu macro đích khi không thấy hình.")
+                out["fail_macro"] = xm[:64]
+                if ev.get("fail_macro_name"):
+                    out["fail_macro_name"] = str(ev["fail_macro_name"])[:120]
             if ev.get("wait_forever"):
                 out["wait_forever"] = True
             reg = ev.get("region")
@@ -168,6 +210,20 @@ def validate_event(ev, index: int) -> dict:
                 rw, rh = int(reg[2]), int(reg[3])
                 if rw > 0 and rh > 0:
                     out["region"] = [int(reg[0]), int(reg[1]), rw, rh]
+        if t == "goto":
+            mode = ev.get("mode", "jump")
+            if mode not in GOTO_MODES:
+                raise MacroFormatError(f"{where} có chế độ chuyển bước không hợp lệ.")
+            out["mode"] = mode
+            if mode == "jump":
+                out["step"] = max(1, int(ev.get("step", 1)))
+            elif mode == "run_macro":
+                mid = str(ev.get("macro") or "").strip()
+                if not mid:
+                    raise MacroFormatError(f"{where} thiếu macro đích cần chạy.")
+                out["macro"] = mid[:64]
+                if ev.get("macro_name"):
+                    out["macro_name"] = str(ev["macro_name"])[:120]
         if t == "app":
             exe = str(ev.get("exe") or "").strip()
             if not exe:
@@ -277,14 +333,45 @@ class Annotator:
             act = IMAGE_ACTIONS.get(act_key, "Nhấp chuột trái")
             conf = int(round(float(ev.get("conf", 0.85)) * 100))
             reg_txt = ", trong vùng" if ev.get("region") else ""
+
+            branches: list[str] = []
+            on_found = ev.get("on_found", "next")
+            if on_found == "jump":
+                branches.append(f"Thấy → bước {ev.get('found_step', 1)}")
+            elif on_found == "run_macro":
+                branches.append(f"Thấy → chạy “{ev.get('found_macro_name') or ev.get('found_macro', '')}”")
+            elif on_found == "end_loop":
+                branches.append("Thấy → hết vòng")
+            elif on_found == "stop":
+                branches.append("Thấy → dừng phát")
+
+            on_fail = ev.get("on_fail", "stop")
+            if not ev.get("wait_forever"):
+                if on_fail == "jump":
+                    branches.append(f"Không thấy → bước {ev.get('fail_step', 1)}")
+                elif on_fail == "run_macro":
+                    branches.append(f"Không thấy → chạy “{ev.get('fail_macro_name') or ev.get('fail_macro', '')}”")
+                elif on_fail == "end_loop":
+                    branches.append("Không thấy → hết vòng")
+
+            branch_txt = f"  |  {' ; '.join(branches)}" if branches else ""
             if ev.get("wait_forever"):
                 if act_key == "wait_only":
-                    return now, "Chờ hình ảnh", f"{label} → Chờ tới khi xuất hiện rồi chạy bước tiếp (≥{conf}%{reg_txt})"
-                return now, "Chờ hình ảnh", f"{label} → Chờ xuất hiện rồi {act.lower()} (≥{conf}%{reg_txt})"
+                    return now, "Chờ hình ảnh", f"{label} → Chờ tới khi xuất hiện (≥{conf}%{reg_txt}){branch_txt}"
+                return now, "Chờ hình ảnh", f"{label} → Chờ xuất hiện rồi {act.lower()} (≥{conf}%{reg_txt}){branch_txt}"
             timeout = float(ev.get("timeout", 10.0))
             t_txt = "quét 1 lần" if timeout <= 0 else f"chờ {timeout:g}s"
-            kind = "Chờ hình ảnh" if act_key == "wait_only" else "Tìm hình ảnh"
-            return now, kind, f"{label} → {act} (≥{conf}%, {t_txt}{reg_txt})"
+            kind = "Rẽ nhánh ảnh" if branches else ("Chờ hình ảnh" if act_key == "wait_only" else "Tìm hình ảnh")
+            return now, kind, f"{label} → {act} (≥{conf}%, {t_txt}{reg_txt}){branch_txt}"
+        if t == "goto":
+            mode = ev.get("mode", "jump")
+            if mode == "jump":
+                return now, "Chuyển bước", f"Nhảy tới bước số {ev.get('step', 1)}"
+            if mode == "run_macro":
+                return now, "Chạy macro con", f"Chạy macro “{ev.get('macro_name') or ev.get('macro', '')}”"
+            if mode == "end_loop":
+                return now, "Chuyển bước", "Kết thúc vòng lặp hiện tại"
+            return now, "Chuyển bước", "Dừng phát macro"
         if t == "app":
             exe = ev.get("exe", "")
             title = ev.get("title", "")

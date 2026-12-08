@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDou
                                QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox,
                                QVBoxLayout, QWidget)
 
-from macro.model import IMAGE_ACTIONS, IMAGE_FAIL_MODES
+from macro.model import GOTO_MODES, IMAGE_ACTIONS, IMAGE_FAIL_MODES, IMAGE_FOUND_MODES
 from ui import theme
 from ui.snip_overlay import ScreenSnipper, grab_screen_for_snip
 from ui.widgets import TextIconButton
@@ -56,13 +56,111 @@ class _MatchFlash(QWidget):
         p.drawText(tag, Qt.AlignCenter, self._label)
 
 
-class ImageActionDialog(QDialog):
-    """Cho phép chụp vùng ảnh mẫu, chọn vùng tìm kiếm và cấu hình hành động."""
+class _BranchRow(QWidget):
+    """Dòng chọn nhánh rẽ: chế độ + bước số (kèm gợi ý tên bước) hoặc chọn macro khác."""
 
-    def __init__(self, event: dict | None = None, main_window=None, wait_preset: bool = False, parent=None):
+    def __init__(self, modes: dict[str, str], default_mode: str,
+                 step: int = 1, macro_id: str = "",
+                 step_choices: list[tuple[int, str]] | None = None,
+                 macro_choices: list[tuple[str, str]] | None = None,
+                 parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Chờ hình ảnh xuất hiện" if wait_preset else "Tìm kiếm theo hình ảnh")
-        self.setMinimumWidth(540)
+        self._step_map: dict[int, str] = dict(step_choices or [])
+        self._macro_choices: list[tuple[str, str]] = list(macro_choices or [])
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(4)
+
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(6)
+
+        self.combo = QComboBox()
+        for key, text in modes.items():
+            self.combo.addItem(text, key)
+        idx = max(0, self.combo.findData(default_mode))
+        self.combo.setCurrentIndex(idx)
+        top.addWidget(self.combo, 1)
+
+        self.spin_step = QSpinBox()
+        self.spin_step.setRange(1, 99999)
+        self.spin_step.setPrefix("Bước ")
+        self.spin_step.setValue(max(1, int(step)))
+        self.spin_step.setFixedWidth(110)
+        top.addWidget(self.spin_step)
+
+        self.combo_macro = QComboBox()
+        self.combo_macro.setMinimumWidth(180)
+        if self._macro_choices:
+            for mid, mname in self._macro_choices:
+                self.combo_macro.addItem(mname, mid)
+            if macro_id:
+                mi = self.combo_macro.findData(macro_id)
+                if mi >= 0:
+                    self.combo_macro.setCurrentIndex(mi)
+        else:
+            self.combo_macro.addItem("(Chưa có macro khác)", "")
+        top.addWidget(self.combo_macro, 1)
+        outer.addLayout(top)
+
+        self.step_hint = QLabel("")
+        self.step_hint.setObjectName("Faint")
+        outer.addWidget(self.step_hint)
+
+        self.combo.currentIndexChanged.connect(self._sync)
+        self.spin_step.valueChanged.connect(self._update_step_hint)
+        self._sync()
+
+    def _sync(self) -> None:
+        m = self.mode()
+        self.spin_step.setVisible(m == "jump")
+        self.step_hint.setVisible(m == "jump")
+        self.combo_macro.setVisible(m == "run_macro")
+        if m == "jump":
+            self._update_step_hint()
+
+    def _update_step_hint(self) -> None:
+        s = self.spin_step.value()
+        desc = self._step_map.get(s)
+        if desc:
+            self.step_hint.setText(f"→ Bước {s}: {desc}")
+        else:
+            self.step_hint.setText(f"→ Bước {s} (chưa có trong macro — bạn có thể thêm bước này sau)")
+
+    def mode(self) -> str:
+        return str(self.combo.currentData())
+
+    def step(self) -> int:
+        return self.spin_step.value()
+
+    def macro_id(self) -> str:
+        return str(self.combo_macro.currentData() or "")
+
+    def macro_name(self) -> str:
+        if not self.macro_id():
+            return ""
+        txt = self.combo_macro.currentText()
+        # Bỏ phần hậu tố "(N bước)" nếu có để lưu tên sạch
+        i = txt.rfind(" (")
+        return txt[:i] if i > 0 and txt.endswith(" bước)") else txt
+
+    def setEnabled(self, enabled: bool) -> None:
+        super().setEnabled(enabled)
+        self.combo.setEnabled(enabled)
+        self.spin_step.setEnabled(enabled)
+        self.combo_macro.setEnabled(enabled)
+
+
+class ImageActionDialog(QDialog):
+    """Cho phép chụp vùng ảnh mẫu, chọn vùng tìm kiếm và cấu hình rẽ nhánh Nếu thấy / Không thấy."""
+
+    def __init__(self, event: dict | None = None, main_window=None, wait_preset: bool = False,
+                 step_choices: list[tuple[int, str]] | None = None,
+                 macro_choices: list[tuple[str, str]] | None = None, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Chờ hình ảnh xuất hiện" if wait_preset else "Tìm kiếm & rẽ nhánh theo hình ảnh")
+        self.setMinimumWidth(580)
         self._main_window = main_window
 
         ev = event or {}
@@ -147,6 +245,18 @@ class ImageActionDialog(QDialog):
         self.combo_action.setCurrentIndex(idx)
         form.addRow("Khi tìm thấy:", self.combo_action)
 
+        self.branch_found = _BranchRow(
+            IMAGE_FOUND_MODES,
+            default_mode=str(ev.get("on_found", "next")),
+            step=int(ev.get("found_step", 1)),
+            macro_id=str(ev.get("found_macro") or ""),
+            step_choices=step_choices,
+            macro_choices=macro_choices,
+            parent=self,
+        )
+        self.combo_found = self.branch_found.combo
+        form.addRow("Sau khi thấy:", self.branch_found)
+
         self.spin_conf = QSpinBox()
         self.spin_conf.setRange(50, 100)
         self.spin_conf.setSuffix(" %")
@@ -156,7 +266,7 @@ class ImageActionDialog(QDialog):
 
         self.chk_wait_forever = QCheckBox("Chờ không giới hạn cho tới khi hình xuất hiện")
         self.chk_wait_forever.setToolTip(
-            "Macro sẽ đứng chờ tại bước này cho tới khi hình ảnh xuất hiện trên màn hình rồi mới chạy bước tiếp theo."
+            "Macro sẽ đứng chờ tại bước này cho tới khi hình ảnh xuất hiện trên màn hình rồi mới chạy nhánh ‘Sau khi thấy’."
         )
         self.chk_wait_forever.setChecked(bool(ev.get("wait_forever", False)))
         form.addRow("", self.chk_wait_forever)
@@ -166,15 +276,24 @@ class ImageActionDialog(QDialog):
         self.spin_timeout.setDecimals(1)
         self.spin_timeout.setSuffix(" giây")
         self.spin_timeout.setValue(float(ev.get("timeout", 10.0)))
-        self.spin_timeout.setToolTip("Đặt 0 giây để chỉ quét 1 lần ngay lập tức.")
+        self.spin_timeout.setToolTip("Đặt 0 giây để chỉ quét 1 lần ngay lập tức rồi rẽ nhánh.")
         form.addRow("Chờ tối đa:", self.spin_timeout)
 
-        self.combo_fail = QComboBox()
-        for key, text in IMAGE_FAIL_MODES.items():
-            self.combo_fail.addItem(text + (" và báo lỗi" if key == "stop" else " bước này"), key)
-        fidx = max(0, self.combo_fail.findData(ev.get("on_fail", "stop")))
-        self.combo_fail.setCurrentIndex(fidx)
-        form.addRow("Nếu không thấy:", self.combo_fail)
+        fail_labels = {
+            k: (v + " và báo lỗi" if k == "stop" else v + " bước này" if k == "skip" else v)
+            for k, v in IMAGE_FAIL_MODES.items()
+        }
+        self.branch_fail = _BranchRow(
+            fail_labels,
+            default_mode=str(ev.get("on_fail", "stop")),
+            step=int(ev.get("fail_step", 1)),
+            macro_id=str(ev.get("fail_macro") or ""),
+            step_choices=step_choices,
+            macro_choices=macro_choices,
+            parent=self,
+        )
+        self.combo_fail = self.branch_fail.combo
+        form.addRow("Nếu không thấy:", self.branch_fail)
         self.chk_wait_forever.toggled.connect(self._sync_wait_mode)
         self._sync_wait_mode(self.chk_wait_forever.isChecked())
 
@@ -208,7 +327,7 @@ class ImageActionDialog(QDialog):
 
     def _sync_wait_mode(self, forever: bool) -> None:
         self.spin_timeout.setEnabled(not forever)
-        self.combo_fail.setEnabled(not forever)
+        self.branch_fail.setEnabled(not forever)
 
     def _set_status(self, text: str, kind: str = "info") -> None:
         t = theme.tokens()
@@ -342,9 +461,17 @@ class ImageActionDialog(QDialog):
         if not self._img_b64:
             self._set_status("Vui lòng chụp hoặc chọn một hình ảnh mẫu.", "error")
             return
+        if self.branch_found.mode() == "run_macro" and not self.branch_found.macro_id():
+            self._set_status("Chưa có macro khác để chọn cho nhánh ‘Sau khi thấy’. Hãy tạo thêm macro hoặc chọn ‘Nhảy tới bước số…’.", "error")
+            return
+        if (not self.chk_wait_forever.isChecked()) and self.branch_fail.mode() == "run_macro" and not self.branch_fail.macro_id():
+            self._set_status("Chưa có macro khác để chọn cho nhánh ‘Nếu không thấy’. Hãy tạo thêm macro hoặc chọn ‘Nhảy tới bước số…’.", "error")
+            return
         self.accept()
 
     def result_event(self) -> dict:
+        on_found = self.branch_found.mode()
+        on_fail = self.branch_fail.mode()
         ev = {
             "t": "img",
             "d": round(float(self.spin_delay.value()), 1),
@@ -355,10 +482,100 @@ class ImageActionDialog(QDialog):
             "action": self.combo_action.currentData(),
             "conf": round(self.spin_conf.value() / 100.0, 2),
             "timeout": round(float(self.spin_timeout.value()), 1),
-            "on_fail": self.combo_fail.currentData(),
+            "on_fail": on_fail,
         }
+        if on_found != "next":
+            ev["on_found"] = on_found
+        if on_found == "jump":
+            ev["found_step"] = self.branch_found.step()
+        elif on_found == "run_macro":
+            ev["found_macro"] = self.branch_found.macro_id()
+            ev["found_macro_name"] = self.branch_found.macro_name()
+        if on_fail == "jump":
+            ev["fail_step"] = self.branch_fail.step()
+        elif on_fail == "run_macro":
+            ev["fail_macro"] = self.branch_fail.macro_id()
+            ev["fail_macro_name"] = self.branch_fail.macro_name()
         if self.chk_wait_forever.isChecked():
             ev["wait_forever"] = True
         if self._region:
             ev["region"] = list(self._region)
+        return ev
+
+
+class GotoActionDialog(QDialog):
+    """Hộp thoại thêm / sửa bước Chuyển bước (nhảy bước, chạy macro con, kết thúc vòng, dừng)."""
+
+    def __init__(self, event: dict | None = None,
+                 step_choices: list[tuple[int, str]] | None = None,
+                 macro_choices: list[tuple[str, str]] | None = None, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Chuyển bước / Rẽ nhánh")
+        self.setMinimumWidth(480)
+        ev = event or {}
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 18, 18, 14)
+        root.setSpacing(12)
+
+        tip = QLabel("Dùng để nhảy qua nhánh khác sau khi xong nhánh Nếu thấy, gọi chạy một macro con, "
+                     "hoặc kết thúc sớm vòng lặp hiện tại.")
+        tip.setObjectName("Muted")
+        tip.setWordWrap(True)
+        root.addWidget(tip)
+
+        form = QFormLayout()
+        form.setVerticalSpacing(10)
+        form.setLabelAlignment(Qt.AlignLeft)
+
+        self.branch = _BranchRow(
+            GOTO_MODES,
+            default_mode=str(ev.get("mode", "jump")),
+            step=int(ev.get("step", 1)),
+            macro_id=str(ev.get("macro") or ""),
+            step_choices=step_choices,
+            macro_choices=macro_choices,
+            parent=self,
+        )
+        form.addRow("Hành động:", self.branch)
+
+        self.spin_delay = QDoubleSpinBox()
+        self.spin_delay.setRange(0.0, 86_400_000.0)
+        self.spin_delay.setDecimals(0)
+        self.spin_delay.setSuffix(" ms")
+        self.spin_delay.setValue(float(ev.get("d", 0.0)))
+        form.addRow("Chờ trước bước:", self.spin_delay)
+        root.addLayout(form)
+
+        self.status_lbl = QLabel("")
+        self.status_lbl.setWordWrap(True)
+        self.status_lbl.setStyleSheet(f"color: {theme.tokens()['rec']};")
+        root.addWidget(self.status_lbl)
+
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        btn_cancel = QPushButton("Hủy")
+        btn_ok = QPushButton("Lưu bước" if event else "Thêm vào macro")
+        btn_ok.setProperty("kind", "primary")
+        btn_ok.setDefault(True)
+        btn_cancel.clicked.connect(self.reject)
+        btn_ok.clicked.connect(self._on_accept)
+        btns.addWidget(btn_cancel)
+        btns.addWidget(btn_ok)
+        root.addLayout(btns)
+
+    def _on_accept(self) -> None:
+        if self.branch.mode() == "run_macro" and not self.branch.macro_id():
+            self.status_lbl.setText("Chưa có macro khác để chọn. Hãy tạo thêm macro hoặc chọn ‘Nhảy tới bước số…’.")
+            return
+        self.accept()
+
+    def result_event(self) -> dict:
+        mode = self.branch.mode()
+        ev: dict = {"t": "goto", "d": round(float(self.spin_delay.value()), 1), "mode": mode}
+        if mode == "jump":
+            ev["step"] = self.branch.step()
+        elif mode == "run_macro":
+            ev["macro"] = self.branch.macro_id()
+            ev["macro_name"] = self.branch.macro_name()
         return ev

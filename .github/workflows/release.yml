@@ -28,6 +28,7 @@ jobs:
 
       - name: Run unit tests
         run: |
+          python -X utf8 -W error::RuntimeWarning tests/test_image_branching.py
           python -X utf8 -W error::RuntimeWarning tests/test_v12_features.py
           python -X utf8 -W error::RuntimeWarning tests/test_updater.py
           python -X utf8 -W error::RuntimeWarning tests/test_panda_features.py

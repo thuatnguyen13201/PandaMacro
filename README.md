@@ -18,6 +18,7 @@
   - Chụp trực tiếp vùng mẫu trên màn hình bằng công cụ cắt vùng (hỗ trợ đa màn hình DPI cao).
   - Thuật toán **Image Pyramid + 3-channel RGB FFT ZNCC** nhanh (~140 ms trên 1080p) và phân biệt màu chính xác.
   - Chế độ **Chờ hình ảnh xuất hiện** (đợi đến khi ảnh xuất hiện rồi mới thao tác bước tiếp theo) và giới hạn vùng tìm kiếm.
+  - **Rẽ nhánh điều kiện Nếu thấy / Không thấy**: khi tìm thấy ảnh sẽ thực hiện thao tác + nhảy tới bước chỉ định hoặc chạy macro con A; khi không thấy sẽ nhảy tới bước khác, chạy macro con B hoặc kết thúc vòng lặp. Kèm bước **Chuyển bước** (`goto`) linh hoạt.
 - **Tiện ích chỉnh sửa mạnh mẽ**:
   - **Hoàn tác / Làm lại (`Ctrl+Z` / `Ctrl+Y`)** tới 30 bước.
   - **Chọn tọa độ trực quan** bằng kính lúp phóng đại 4× (nhấp trực tiếp vào cột X/Y để sửa tọa độ).

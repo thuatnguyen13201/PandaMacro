@@ -24,7 +24,7 @@ except OSError:
 class PlaybackOptions:
     def __init__(self, speed: float = 1.0, repeat: int = 1, start_delay: int = 0,
                  esc_emergency: bool = True, transform: Optional[tuple[float, float, float, float, float, float]] = None,
-                 follow_app: bool = True):
+                 follow_app: bool = True, start_index: int = 0):
         self.speed = max(0.05, float(speed))
         self.repeat = max(0, int(repeat))  # 0 = lặp liên tục
         self.start_delay = max(0, int(start_delay))
@@ -32,6 +32,7 @@ class PlaybackOptions:
         # (sx, sy, src_x, src_y, dst_x, dst_y): co giãn tọa độ khi đổi độ phân giải
         self.transform = transform
         self.follow_app = bool(follow_app)
+        self.start_index = max(0, int(start_index))
 
 
 class Player(QThread):
@@ -44,10 +45,12 @@ class Player(QThread):
     failed = Signal(str)
     finished_play = Signal(str)       # "done" | "stopped" | "emergency" | "error"
 
-    def __init__(self, events: list[dict], options: PlaybackOptions, parent=None):
+    def __init__(self, events: list[dict], options: PlaybackOptions, parent=None,
+                 macros_map: Optional[dict[str, tuple[str, list[dict]]]] = None):
         super().__init__(parent)
         self._events = [dict(e) for e in events]
         self._opt = options
+        self._macros_map: dict[str, tuple[str, list[dict]]] = dict(macros_map) if macros_map else {}
         self._stop = threading.Event()
         self._resume = threading.Event()
         self._resume.set()
@@ -145,7 +148,7 @@ class Player(QThread):
             return
         self._t0 += time.perf_counter() - start
 
-    def _execute(self, ev: dict) -> None:
+    def _execute(self, ev: dict) -> Optional[tuple]:
         t = ev["t"]
         s = self._sender
         if t == "app":
@@ -168,11 +171,21 @@ class Player(QThread):
             if ev.get("enter"):
                 s.key(0x0D, 0, 0, True)
                 if self._sleep_interruptible(0.025):
-                    return
+                    return None
                 s.key(0x0D, 0, 0, False)
         elif t == "img":
-            self._execute_image(ev)
+            return self._execute_image(ev)
+        elif t == "goto":
+            mode = ev.get("mode", "jump")
+            if mode == "jump":
+                return ("jump", int(ev.get("step", 1)))
+            if mode == "run_macro":
+                return ("run_macro", str(ev.get("macro") or ""), str(ev.get("macro_name") or ""))
+            if mode == "end_loop":
+                return ("end_loop",)
+            return ("stop",)
         # "wait": chỉ chờ, không có thao tác.
+        return None
 
     def _sleep_interruptible(self, seconds: float) -> bool:
         """Ngủ tối đa `seconds`, hỗ trợ tạm dừng và dừng ngay. Trả về True nếu bị dừng."""
@@ -196,7 +209,7 @@ class Player(QThread):
                 return False
             time.sleep(min(rem, 0.02))
 
-    def _execute_image(self, ev: dict) -> None:
+    def _execute_image(self, ev: dict) -> Optional[tuple]:
         b64 = ev["img"]
         template = self._img_cache.get(b64)
         if template is None:
@@ -208,6 +221,7 @@ class Player(QThread):
         timeout = max(0.0, float(ev.get("timeout", 10.0)))
         label = ev.get("label") or f"Ảnh {ev.get('w', '?')}×{ev.get('h', '?')}"
         action = ev.get("action", "click_left")
+        on_found = ev.get("on_found", "next")
         on_fail = ev.get("on_fail", "stop")
         raw_reg = ev.get("region")
         region = tuple(int(v) for v in raw_reg) if (isinstance(raw_reg, list) and len(raw_reg) == 4) else None
@@ -218,13 +232,13 @@ class Player(QThread):
         match = None
         while True:
             if self._stop.is_set():
-                return
+                return None
             if not self._resume.is_set():
                 paused_at = time.perf_counter()
                 self._sender.suspend()
                 self._resume.wait()
                 if self._stop.is_set():
-                    return
+                    return None
                 self._sender.restore()
                 self._t0 += time.perf_counter() - paused_at
                 continue
@@ -255,7 +269,7 @@ class Player(QThread):
             wait_step = 0.2 if wait_forever else min(0.2, max(0.02, timeout - elapsed_active))
             t_wait = time.perf_counter()
             if self._sleep_interruptible(wait_step):
-                return
+                return None
             elapsed_active += time.perf_counter() - t_wait
 
         if last_status >= 0:
@@ -265,7 +279,13 @@ class Player(QThread):
             self._t0 += time.perf_counter() - start
             if on_fail == "skip":
                 self.warning.emit(f"Không tìm thấy hình “{label}” sau {timeout:g} giây — đã bỏ qua bước này.")
-                return
+                return None
+            if on_fail == "jump":
+                return ("jump", int(ev.get("fail_step", 1)))
+            if on_fail == "run_macro":
+                return ("run_macro", str(ev.get("fail_macro") or ""), str(ev.get("fail_macro_name") or ""))
+            if on_fail == "end_loop":
+                return ("end_loop",)
             raise RuntimeError(f"Không tìm thấy hình “{label}” trên màn hình (khớp ≥{int(conf * 100)}%, chờ {timeout:g} giây).")
 
         cx, cy = match.center_x, match.center_y
@@ -275,24 +295,114 @@ class Player(QThread):
         elif action == "click_left":
             s.button("left", True, cx, cy)
             if self._sleep_interruptible(0.03):
-                return
+                return None
             s.button("left", False, cx, cy)
         elif action == "click_right":
             s.button("right", True, cx, cy)
             if self._sleep_interruptible(0.03):
-                return
+                return None
             s.button("right", False, cx, cy)
         elif action == "double_click":
             for i in range(2):
                 s.button("left", True, cx, cy)
                 if self._sleep_interruptible(0.025):
-                    return
+                    return None
                 s.button("left", False, cx, cy)
                 if i == 0 and self._sleep_interruptible(0.06):
-                    return
+                    return None
         # "wait_only": đã thấy hình, không thực hiện thao tác chuột.
         # Bù toàn bộ thời gian quét + thao tác ảnh vào _t0 để bước sau giữ đúng delay.
         self._t0 += time.perf_counter() - start
+        if on_found == "jump":
+            return ("jump", int(ev.get("found_step", 1)))
+        if on_found == "run_macro":
+            return ("run_macro", str(ev.get("found_macro") or ""), str(ev.get("found_macro_name") or ""))
+        if on_found == "end_loop":
+            return ("end_loop",)
+        if on_found == "stop":
+            return ("stop",)
+        return None
+
+    def _run_sequence(self, events: list[dict], speed: float, loop: int,
+                      depth: int = 0, emit_progress: bool = True, start_index: int = 0) -> str:
+        """Chạy một danh sách sự kiện có hỗ trợ rẽ nhánh (nhảy bước, chạy macro con, kết thúc vòng, dừng)."""
+        total = len(events)
+        if total == 0:
+            return "continue"
+        i = start_index if 0 <= start_index < total else 0
+        if i > 0:
+            # Khi phát thử từ bước giữa, vẫn kích hoạt ứng dụng đích gần nhất trước đó.
+            for prev_ev in reversed(events[:i]):
+                if prev_ev.get("t") == "app":
+                    self._activate_app(prev_ev)
+                    break
+        self._t0 = time.perf_counter()
+        offset = 0.0
+        last_emit = 0.0
+        first_step = True
+        zero_jump_streak = 0
+
+        while i < total:
+            ev = events[i]
+            delay_ms = 0.0 if (first_step and i == start_index and start_index > 0) else float(ev.get("d", 0.0))
+            first_step = False
+            offset += delay_ms / 1000.0 / speed
+            if self._wait_until(offset):
+                return "aborted"
+            flow = self._execute(ev)
+            if self._stop.is_set():
+                return "aborted"
+            now = time.perf_counter()
+            if emit_progress and (now - last_emit >= 0.06 or i == total - 1 or flow is not None):
+                last_emit = now
+                self.progress.emit(i + 1, total, loop)
+            if flow is None:
+                i += 1
+                zero_jump_streak = 0
+                continue
+            kind = flow[0]
+            if kind == "jump":
+                target = int(flow[1])
+                if target < 1 or target > total:
+                    self.warning.emit(f"Bước đích số {target} vượt ngoài phạm vi (macro có {total} bước) — kết thúc nhánh hiện tại.")
+                    return "continue"
+                if delay_ms == 0.0 and target - 1 <= i:
+                    zero_jump_streak += 1
+                    if zero_jump_streak >= 16:
+                        if self._sleep_interruptible(0.01):
+                            return "aborted"
+                else:
+                    zero_jump_streak = 0
+                i = target - 1
+                self._t0 = time.perf_counter()
+                offset = 0.0
+            elif kind == "run_macro":
+                _, mid, mname = flow
+                if depth >= 8:
+                    raise RuntimeError("Gọi lồng quá nhiều macro (tối đa 8 tầng). Hãy kiểm tra lại các nhánh rẽ để tránh vòng lặp vô hạn.")
+                sub = self._macros_map.get(mid)
+                if sub is None:
+                    raise RuntimeError(f"Không tìm thấy macro “{mname or mid}” để chạy nhánh rẽ. Macro này có thể đã bị xóa.")
+                sub_name, sub_events = sub
+                self.status_message.emit(f"Đang chạy nhánh: {sub_name}…")
+                try:
+                    sub_res = self._run_sequence(sub_events, speed=speed, loop=loop,
+                                                 depth=depth + 1, emit_progress=False, start_index=0)
+                finally:
+                    self.status_message.emit("")
+                if sub_res in ("aborted", "stop_all", "end_loop"):
+                    return sub_res
+                self._t0 = time.perf_counter()
+                offset = 0.0
+                zero_jump_streak = 0
+                i += 1
+            elif kind == "end_loop":
+                return "end_loop"
+            elif kind == "stop":
+                return "stop_all"
+            else:
+                i += 1
+        return "continue"
 
     def run(self) -> None:
         hook: Optional[LowLevelHookThread] = None
@@ -331,20 +441,15 @@ class Player(QThread):
                 self.current_loop = loop
                 self.loop_changed.emit(loop, self._opt.repeat)
                 self._target_hwnd = 0
-                self._t0 = time.perf_counter()
-                offset = 0.0
-                last_emit = 0.0
-                for i, ev in enumerate(self._events):
-                    offset += float(ev.get("d", 0.0)) / 1000.0 / speed
-                    if self._wait_until(offset):
-                        return
-                    self._execute(ev)
-                    now = time.perf_counter()
-                    if now - last_emit >= 0.06 or i == total - 1:
-                        last_emit = now
-                        self.progress.emit(i + 1, total, loop)
+                start_idx = self._opt.start_index if loop == 1 else 0
+                res = self._run_sequence(self._events, speed=speed, loop=loop,
+                                         depth=0, emit_progress=True, start_index=start_idx)
+                if res == "aborted":
+                    return
                 self.completed_loops = loop
                 self._sender.release_all()  # bảo đảm không giữ phím giữa các vòng
+                if res == "stop_all":
+                    break
         except InputBlockedError:
             self._reason = "error"
             self.failed.emit("Windows đã chặn thao tác giả lập. Nếu cửa sổ đích chạy quyền quản trị, "

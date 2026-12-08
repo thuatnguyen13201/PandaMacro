@@ -103,6 +103,7 @@ class UpdateDialog(QDialog):
         weight = " font-weight: 600;" if kind in ("ok", "primary", "error") else ""
         self.status_lbl.setStyleSheet(f"color: {col};{weight}")
         self.status_lbl.setText(text)
+        self.adjustSize()
 
     def start_check(self) -> None:
         if (self._checker and self._checker.isRunning()) or (self._downloader and self._downloader.isRunning()):

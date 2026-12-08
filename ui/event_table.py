@@ -19,7 +19,7 @@ COL_DELAY, COL_TYPE, COL_X, COL_Y = 2, 3, 5, 6
 MIME_ROWS = "application/x-vietmacro-rows"
 CLIPBOARD_TAG = "vietmacro_events"
 _TYPE_ICON = {"move": "mouse", "md": "mouse", "mu": "mouse", "wheel": "wheel", "kd": "keyboard",
-              "ku": "keyboard", "wait": "clock", "img": "image", "app": "window", "text": "text"}
+              "ku": "keyboard", "wait": "clock", "img": "image", "app": "window", "text": "text", "goto": "branch"}
 
 
 class EventModel(QAbstractTableModel):
@@ -50,7 +50,7 @@ class EventModel(QAbstractTableModel):
         self._playing_color = theme.color("playing")
         self._icon_cache.clear()
         for t_key, icon_name in _TYPE_ICON.items():
-            ckey = "rec" if t_key in ("md", "kd") else "primary" if t_key in ("wait", "img", "app", "text") else "faint"
+            ckey = "rec" if t_key in ("md", "kd") else "primary" if t_key in ("wait", "img", "app", "text", "goto") else "faint"
             self._icon_cache[t_key] = make_icon(icon_name, theme.color(ckey), 16)
 
     def _format_row(self, idx: int, ev: dict, ann: tuple[float, str, str]) -> tuple[str, str, str, str, str, str, str]:
@@ -505,6 +505,8 @@ class EventPanel(QFrame):
     pick_coord_requested = Signal(int)   # row >= 0 để sửa tọa độ dòng đó, -1 để thêm thao tác tọa độ mới
     add_text_requested = Signal()
     edit_text_requested = Signal(int)
+    add_goto_requested = Signal()
+    edit_goto_requested = Signal(int)
     play_from_requested = Signal(int)
     clean_moves_requested = Signal()
     status_hint = Signal(str)
@@ -539,13 +541,15 @@ class EventPanel(QFrame):
         self.btn_wait_image = TextIconButton("eye", "Chờ hình ảnh")
         self.btn_pick_coord = TextIconButton("target", "Chọn tọa độ")
         self.btn_add_text = TextIconButton("text", "Gõ chữ")
+        self.btn_add_goto = TextIconButton("branch", "Chuyển bước")
         self.btn_add_wait = TextIconButton("clock_plus", "Thêm chờ")
-        self.btn_add_image.setToolTip("Chèn bước tìm kiếm hình ảnh trên màn hình và tự động nhấp/chờ")
+        self.btn_add_image.setToolTip("Chèn bước tìm kiếm hình ảnh trên màn hình và rẽ nhánh Nếu thấy / Không thấy")
         self.btn_wait_image.setToolTip("Chờ tới khi hình ảnh xuất hiện trên màn hình mới thực hiện bước tiếp theo")
         self.btn_pick_coord.setToolTip("Tìm tọa độ trên màn hình (kính lúp) để sửa dòng đang chọn hoặc chèn bước nhấp chuột mới")
         self.btn_add_text.setToolTip("Chèn bước gõ văn bản tiếng Việt có dấu (hỗ trợ tự điền {NGAY}, {GIO})")
+        self.btn_add_goto.setToolTip("Chèn bước nhảy tới dòng khác, chạy macro con hoặc kết thúc vòng lặp")
         self.btn_add_wait.setToolTip("Chèn 1 giây chờ sau dòng đang chọn (nhấp đúp ô Chờ để chỉnh)")
-        for b in (self.btn_add_image, self.btn_wait_image, self.btn_pick_coord, self.btn_add_text, self.btn_add_wait):
+        for b in (self.btn_add_image, self.btn_wait_image, self.btn_pick_coord, self.btn_add_text, self.btn_add_goto, self.btn_add_wait):
             tools_add.addWidget(b)
         tools_add.addStretch(1)
         self.chk_hide_moves = QCheckBox("Ẩn di chuyển chuột")
@@ -637,6 +641,7 @@ class EventPanel(QFrame):
         self.btn_wait_image.clicked.connect(self.wait_image_requested)
         self.btn_pick_coord.clicked.connect(self._on_pick_coord_btn)
         self.btn_add_text.clicked.connect(self.add_text_requested)
+        self.btn_add_goto.clicked.connect(self.add_goto_requested)
         self.btn_add_wait.clicked.connect(self._add_wait)
         self.btn_undo.clicked.connect(self.undo_edit)
         self.btn_redo.clicked.connect(self.redo_edit)
@@ -705,6 +710,7 @@ class EventPanel(QFrame):
         self.btn_wait_image.setEnabled(e)
         self.btn_pick_coord.setEnabled(e)
         self.btn_add_text.setEnabled(e)
+        self.btn_add_goto.setEnabled(e)
         self.btn_add_wait.setEnabled(e)
         self.btn_undo.setEnabled(e and self.model.can_undo())
         self.btn_redo.setEnabled(e and self.model.can_redo())
@@ -805,6 +811,8 @@ class EventPanel(QFrame):
             self.edit_image_requested.emit(src.row())
         elif t == "text":
             self.edit_text_requested.emit(src.row())
+        elif t == "goto":
+            self.edit_goto_requested.emit(src.row())
         elif src.column() in (COL_X, COL_Y) and "x" in self.model.events[src.row()]:
             self.pick_coord_requested.emit(src.row())
 
@@ -872,6 +880,10 @@ class EventPanel(QFrame):
                     menu.addAction(make_icon("text", theme.color("primary"), 16),
                                    "Sửa nội dung văn bản…",
                                    lambda r=rows[0]: self.edit_text_requested.emit(r))
+                elif ev0["t"] == "goto":
+                    menu.addAction(make_icon("branch", theme.color("primary"), 16),
+                                   "Sửa bước chuyển / rẽ nhánh…",
+                                   lambda r=rows[0]: self.edit_goto_requested.emit(r))
             menu.addSeparator()
         act_copy = menu.addAction(make_icon("copy", c, 16), "Sao chép\tCtrl+C", self.copy_selected)
         act_paste = menu.addAction(make_icon("paste", c, 16), "Dán\tCtrl+V", self.paste_events)
