@@ -195,6 +195,10 @@ def draw_icon(p: QPainter, name: str, rect: QRectF, color: QColor, stroke: float
         path = QPainterPath(QPointF(8.6, 6.2))
         path.cubicTo(13, 6.2, 13, 12, 15.3, 12)
         p.drawPath(path)
+    elif name == "end":
+        p.drawLine(QPointF(4.5, 12), QPointF(15, 12))
+        _poly(p, (11, 7.5), (15.5, 12), (11, 16.5))
+        p.drawLine(QPointF(18.5, 6), QPointF(18.5, 18))
     p.restore()
 
 

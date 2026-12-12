@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QApplication
 
 from macro.model import Annotator, Macro, MacroFormatError, validate_event
 from playback.player import PlaybackOptions, Player
+from ui.event_table import EventPanel
 from ui.image_dialog import GotoActionDialog, ImageActionDialog
 from utils.image_search import MatchResult, array_to_base64
 
@@ -321,6 +322,48 @@ def test_found_delay(b64: str):
           f"dt={dt_nf:.3f}s")
 
 
+def test_end_button_loop_flow(b64: str):
+    # Mô phỏng đúng kịch bản người dùng:
+    # Bước 1: Tìm hình ảnh -> thấy: chạy tiếp bước 2; không thấy: nhảy bước 4 (giống bước 57)
+    # Bước 2: Quy trình chính (giống bước 2..55)
+    # Bước 3: Bấm nút End trên EventPanel -> chèn bước End (Hết vòng) (giống bước 56)
+    # Bước 4: Quy trình khi không thấy ảnh (giống bước 57+)
+    panel = EventPanel()
+    ev_list = [
+        {"t": "img", "d": 0.0, "label": "Ảnh mục tiêu", "img": b64, "w": 16, "h": 16,
+         "action": "wait_only", "conf": 0.85, "timeout": 0.0,
+         "on_found": "next", "on_fail": "jump", "fail_step": 4},
+        {"t": "text", "d": 0.0, "text": "QUY_TRINH_CHINH"},
+        {"t": "text", "d": 0.0, "text": "NHANH_KHONG_THAY"},
+    ]
+    panel.model.set_events(ev_list)
+    panel.set_editing_enabled(True)
+    panel.select_source_rows([1])  # chọn bước 2
+    panel.btn_add_end.click()      # bấm 1 chạm nút End -> chèn ngay thành bước 3!
+    inserted = panel.model.events[2]
+    ann = Annotator()
+    _, k_end, d_end = ann.annotate(inserted)
+    check("Nút End 1 chạm: chèn bước End (Hết vòng) ngay sau dòng đang chọn",
+          len(panel.model.events) == 4 and inserted["t"] == "goto" and inserted["mode"] == "end_loop"
+          and k_end == "End (Hết vòng)" and "Kết thúc vòng lặp" in d_end,
+          f"row3={inserted}, label={k_end}")
+
+    # Chạy 2 vòng lặp: Vòng 1 thấy ảnh -> chạy QUY_TRINH_CHINH rồi gặp End (KHÔNG rơi xuống bước 4);
+    # Vòng 2 không thấy ảnh -> nhảy thẳng bước 4 chạy NHANH_KHONG_THAY!
+    found_match = MatchResult(x=20, y=20, width=16, height=16, score=0.99)
+    calls = {"n": 0}
+    def finder_alt(*_):
+        calls["n"] += 1
+        return found_match if calls["n"] == 1 else None
+
+    log, loops, reasons, fails, _ = _run_player(panel.model.events, finder_alt, repeat=2)
+    texts = [x[1] for x in log if x[0] == "text"]
+    check("Player + Nút End: vòng 1 thấy ảnh dừng vòng ở End (không chạy bước 4), vòng 2 không thấy nhảy sang bước 4",
+          loops == 2 and texts == ["QUY_TRINH_CHINH", "NHANH_KHONG_THAY"] and reasons == ["done"] and not fails,
+          f"loops={loops}, texts={texts}")
+    panel.close()
+
+
 def main():
     app = QApplication(sys.argv)
     b64 = _make_sample_b64()
@@ -329,6 +372,7 @@ def main():
     test_player_if_else_submacros(b64)
     test_dialogs(b64)
     test_found_delay(b64)
+    test_end_button_loop_flow(b64)
     failed = [r for r in RESULTS if not r[1]]
     print(f"\nKết quả: {len(RESULTS) - len(failed)}/{len(RESULTS)} đạt")
     sys.exit(1 if failed else 0)

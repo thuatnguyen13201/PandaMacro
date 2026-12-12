@@ -377,8 +377,8 @@ class Annotator:
             if mode == "run_macro":
                 return now, "Chạy macro con", f"Chạy macro “{ev.get('macro_name') or ev.get('macro', '')}”"
             if mode == "end_loop":
-                return now, "Chuyển bước", "Kết thúc vòng lặp hiện tại"
-            return now, "Chuyển bước", "Dừng phát macro"
+                return now, "End (Hết vòng)", "Kết thúc vòng lặp hiện tại (bỏ qua các bước phía dưới)"
+            return now, "Dừng phát", "Dừng phát macro ngay tại đây"
         if t == "app":
             exe = ev.get("exe", "")
             title = ev.get("title", "")

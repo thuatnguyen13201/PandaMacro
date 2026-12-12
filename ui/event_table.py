@@ -52,6 +52,9 @@ class EventModel(QAbstractTableModel):
         for t_key, icon_name in _TYPE_ICON.items():
             ckey = "rec" if t_key in ("md", "kd") else "primary" if t_key in ("wait", "img", "app", "text", "goto") else "faint"
             self._icon_cache[t_key] = make_icon(icon_name, theme.color(ckey), 16)
+        self._icon_cache["end_loop"] = make_icon("end", theme.color("warn"), 16)
+        self._icon_cache["stop_goto"] = make_icon("stop", theme.color("rec"), 16)
+        self._warn_color = theme.color("warn")
 
     def _format_row(self, idx: int, ev: dict, ann: tuple[float, str, str]) -> tuple[str, str, str, str, str, str, str]:
         d = float(ev.get("d", 0.0))
@@ -180,12 +183,20 @@ class EventModel(QAbstractTableModel):
                 return float(ev.get("d", 0.0))
             return self._rows[row][col]
         if role == Qt.DecorationRole and col == COL_TYPE:
-            return self._icon_cache.get(self.events[row]["t"])
+            ev = self.events[row]
+            if ev["t"] == "goto" and ev.get("mode") == "end_loop":
+                return self._icon_cache.get("end_loop")
+            if ev["t"] == "goto" and ev.get("mode") == "stop":
+                return self._icon_cache.get("stop_goto")
+            return self._icon_cache.get(ev["t"])
         if role == Qt.ForegroundRole:
             if col in (0, 1, COL_X, COL_Y):
                 return self._muted_color
-            if col == COL_TYPE and self.events[row]["t"] == "move":
+            ev = self.events[row]
+            if col == COL_TYPE and ev["t"] == "move":
                 return self._muted_color
+            if col == COL_TYPE and ev["t"] == "goto" and ev.get("mode") == "end_loop":
+                return self._warn_color
         if role == Qt.BackgroundRole and row == self.playing_row:
             return self._playing_color
         if role == Qt.TextAlignmentRole and col in (0, 1, COL_DELAY, COL_X, COL_Y):
@@ -278,6 +289,9 @@ class EventModel(QAbstractTableModel):
 
     def insert_wait(self, row: int, ms: float) -> int:
         return self.insert_event(row, {"t": "wait", "d": round(ms, 1)})
+
+    def insert_end_loop(self, row: int) -> int:
+        return self.insert_event(row, {"t": "goto", "d": 0.0, "mode": "end_loop"})
 
     def insert_event(self, row: int, ev: dict) -> int:
         return self.insert_events(row, [ev])[0]
@@ -542,14 +556,16 @@ class EventPanel(QFrame):
         self.btn_pick_coord = TextIconButton("target", "Chọn tọa độ")
         self.btn_add_text = TextIconButton("text", "Gõ chữ")
         self.btn_add_goto = TextIconButton("branch", "Chuyển bước")
+        self.btn_add_end = TextIconButton("end", "End")
         self.btn_add_wait = TextIconButton("clock_plus", "Thêm chờ")
         self.btn_add_image.setToolTip("Chèn bước tìm kiếm hình ảnh trên màn hình và rẽ nhánh Nếu thấy / Không thấy")
         self.btn_wait_image.setToolTip("Chờ tới khi hình ảnh xuất hiện trên màn hình mới thực hiện bước tiếp theo")
         self.btn_pick_coord.setToolTip("Tìm tọa độ trên màn hình (kính lúp) để sửa dòng đang chọn hoặc chèn bước nhấp chuột mới")
         self.btn_add_text.setToolTip("Chèn bước gõ văn bản tiếng Việt có dấu (hỗ trợ tự điền {NGAY}, {GIO})")
         self.btn_add_goto.setToolTip("Chèn bước nhảy tới dòng khác, chạy macro con hoặc kết thúc vòng lặp")
+        self.btn_add_end.setToolTip("Chèn nhanh bước End: kết thúc vòng lặp hiện tại ngay tại đây (bỏ qua các bước phía dưới)")
         self.btn_add_wait.setToolTip("Chèn 1 giây chờ sau dòng đang chọn (nhấp đúp ô Chờ để chỉnh)")
-        for b in (self.btn_add_image, self.btn_wait_image, self.btn_pick_coord, self.btn_add_text, self.btn_add_goto, self.btn_add_wait):
+        for b in (self.btn_add_image, self.btn_wait_image, self.btn_pick_coord, self.btn_add_text, self.btn_add_goto, self.btn_add_end, self.btn_add_wait):
             tools_add.addWidget(b)
         tools_add.addStretch(1)
         self.chk_hide_moves = QCheckBox("Ẩn di chuyển chuột")
@@ -642,6 +658,7 @@ class EventPanel(QFrame):
         self.btn_pick_coord.clicked.connect(self._on_pick_coord_btn)
         self.btn_add_text.clicked.connect(self.add_text_requested)
         self.btn_add_goto.clicked.connect(self.add_goto_requested)
+        self.btn_add_end.clicked.connect(self._add_end_loop)
         self.btn_add_wait.clicked.connect(self._add_wait)
         self.btn_undo.clicked.connect(self.undo_edit)
         self.btn_redo.clicked.connect(self.redo_edit)
@@ -711,6 +728,7 @@ class EventPanel(QFrame):
         self.btn_pick_coord.setEnabled(e)
         self.btn_add_text.setEnabled(e)
         self.btn_add_goto.setEnabled(e)
+        self.btn_add_end.setEnabled(e)
         self.btn_add_wait.setEnabled(e)
         self.btn_undo.setEnabled(e and self.model.can_undo())
         self.btn_redo.setEnabled(e and self.model.can_redo())
@@ -825,6 +843,13 @@ class EventPanel(QFrame):
         self.table.setFocus()
         self.table.edit(idx)
 
+    def _add_end_loop(self) -> None:
+        rows = self.selected_rows()
+        pos = rows[-1] + 1 if rows else len(self.model.events)
+        row = self.model.insert_end_loop(pos)
+        self.select_source_rows([row])
+        self.status_hint.emit(f"Đã chèn bước End (kết thúc vòng lặp) tại bước {row + 1}.")
+
     def _delete(self) -> None:
         rows = self.selected_rows()
         if not rows:
@@ -899,6 +924,8 @@ class EventPanel(QFrame):
         act_delay.setEnabled(bool(rows))
         act_up.setEnabled(bool(rows) and rows[0] > 0)
         act_down.setEnabled(bool(rows) and rows[-1] < len(self.model.events) - 1)
+        menu.addAction(make_icon("end", theme.color("warn"), 16),
+                       "Chèn bước End (kết thúc vòng lặp)", self._add_end_loop)
         menu.addSeparator()
         act_del = menu.addAction(make_icon("trash", theme.color("rec"), 16), "Xóa thao tác\tDelete", self._delete)
         act_del.setEnabled(bool(rows))
