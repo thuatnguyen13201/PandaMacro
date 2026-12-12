@@ -56,17 +56,35 @@ class _MatchFlash(QWidget):
         p.drawText(tag, Qt.AlignCenter, self._label)
 
 
+_UNIFIED_FOUND_MODES = {
+    "act:click_left": "Nhấp chuột trái vào hình",
+    "act:double_click": "Nhấp đúp chuột trái vào hình",
+    "act:click_right": "Nhấp chuột phải vào hình",
+    "act:move": "Di chuyển chuột tới hình",
+    "act:wait_only": "Chỉ chờ / chạy bước tiếp theo (không bấm)",
+    "jump": "Nhảy tới bước số…",
+    "run_macro": "Chạy macro khác…",
+    "end_loop": "Kết thúc vòng lặp hiện tại",
+    "stop": "Dừng phát macro",
+}
+
+
 class _BranchRow(QWidget):
-    """Dòng chọn nhánh rẽ: chế độ + bước số (kèm gợi ý tên bước) hoặc chọn macro khác."""
+    """Dòng chọn hành động / nhánh rẽ: chế độ + bước số (kèm gợi ý tên bước) hoặc chọn macro khác."""
 
     def __init__(self, modes: dict[str, str], default_mode: str,
                  step: int = 1, macro_id: str = "",
                  step_choices: list[tuple[int, str]] | None = None,
                  macro_choices: list[tuple[str, str]] | None = None,
+                 allow_click_before: bool = False,
+                 click_before: bool = False,
+                 click_action: str = "click_left",
                  parent=None):
         super().__init__(parent)
         self._step_map: dict[int, str] = dict(step_choices or [])
         self._macro_choices: list[tuple[str, str]] = list(macro_choices or [])
+        self._allow_click_before = allow_click_before
+        self._click_action = click_action if click_action in IMAGE_ACTIONS and click_action != "wait_only" else "click_left"
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -108,6 +126,11 @@ class _BranchRow(QWidget):
         self.step_hint.setObjectName("Faint")
         outer.addWidget(self.step_hint)
 
+        self.chk_click_before = QCheckBox("Nhấp chuột vào hình trước khi thực hiện nhánh này")
+        self.chk_click_before.setChecked(bool(click_before))
+        self.chk_click_before.setVisible(False)
+        outer.addWidget(self.chk_click_before)
+
         self.combo.currentIndexChanged.connect(self._sync)
         self.spin_step.valueChanged.connect(self._update_step_hint)
         self._sync()
@@ -117,6 +140,7 @@ class _BranchRow(QWidget):
         self.spin_step.setVisible(m == "jump")
         self.step_hint.setVisible(m == "jump")
         self.combo_macro.setVisible(m == "run_macro")
+        self.chk_click_before.setVisible(self._allow_click_before and m in ("jump", "run_macro", "end_loop", "stop"))
         if m == "jump":
             self._update_step_hint()
 
@@ -130,6 +154,12 @@ class _BranchRow(QWidget):
 
     def mode(self) -> str:
         return str(self.combo.currentData())
+
+    def click_before(self) -> bool:
+        return self.chk_click_before.isChecked()
+
+    def click_action(self) -> str:
+        return self._click_action
 
     def step(self) -> int:
         return self.spin_step.value()
@@ -150,6 +180,7 @@ class _BranchRow(QWidget):
         self.combo.setEnabled(enabled)
         self.spin_step.setEnabled(enabled)
         self.combo_macro.setEnabled(enabled)
+        self.chk_click_before.setEnabled(enabled)
 
 
 class ImageActionDialog(QDialog):
@@ -238,12 +269,30 @@ class ImageActionDialog(QDialog):
         rl.addWidget(self.btn_region_clear)
         form.addRow("Vùng tìm kiếm:", reg_row)
 
-        self.combo_action = QComboBox()
-        for key, text in IMAGE_ACTIONS.items():
-            self.combo_action.addItem(text, key)
-        idx = max(0, self.combo_action.findData(ev.get("action", "click_left")))
-        self.combo_action.setCurrentIndex(idx)
-        form.addRow("Khi tìm thấy:", self.combo_action)
+        raw_on_found = str(ev.get("on_found", "next"))
+        raw_action = str(ev.get("action", "click_left"))
+        if raw_on_found == "next":
+            default_found = f"act:{raw_action}" if f"act:{raw_action}" in _UNIFIED_FOUND_MODES else "act:click_left"
+            click_before = False
+        else:
+            default_found = raw_on_found
+            click_before = (raw_action != "wait_only")
+
+        self.branch_found = _BranchRow(
+            _UNIFIED_FOUND_MODES,
+            default_mode=default_found,
+            step=int(ev.get("found_step", 1)),
+            macro_id=str(ev.get("found_macro") or ""),
+            step_choices=step_choices,
+            macro_choices=macro_choices,
+            allow_click_before=True,
+            click_before=click_before,
+            click_action=raw_action,
+            parent=self,
+        )
+        self.combo_action = self.branch_found.combo
+        self.combo_found = self.branch_found.combo
+        form.addRow("Khi tìm thấy:", self.branch_found)
 
         self.spin_found_delay = QDoubleSpinBox()
         self.spin_found_delay.setRange(0.0, 300.0)
@@ -252,21 +301,9 @@ class ImageActionDialog(QDialog):
         self.spin_found_delay.setSuffix(" giây")
         self.spin_found_delay.setValue(float(ev.get("found_delay", 0.0)))
         self.spin_found_delay.setToolTip(
-            "Sau khi tìm thấy hình ảnh, chờ thêm khoảng thời gian này rồi mới bấm chuột / chạy nhánh tiếp theo (0 = làm ngay lập tức)."
+            "Sau khi tìm thấy hình ảnh, chờ thêm khoảng thời gian này rồi mới thực hiện hành động (0 = làm ngay lập tức)."
         )
         form.addRow("Đợi trước khi làm:", self.spin_found_delay)
-
-        self.branch_found = _BranchRow(
-            IMAGE_FOUND_MODES,
-            default_mode=str(ev.get("on_found", "next")),
-            step=int(ev.get("found_step", 1)),
-            macro_id=str(ev.get("found_macro") or ""),
-            step_choices=step_choices,
-            macro_choices=macro_choices,
-            parent=self,
-        )
-        self.combo_found = self.branch_found.combo
-        form.addRow("Sau khi thấy:", self.branch_found)
 
         self.spin_conf = QSpinBox()
         self.spin_conf.setRange(50, 100)
@@ -277,7 +314,7 @@ class ImageActionDialog(QDialog):
 
         self.chk_wait_forever = QCheckBox("Chờ không giới hạn cho tới khi hình xuất hiện")
         self.chk_wait_forever.setToolTip(
-            "Macro sẽ đứng chờ tại bước này cho tới khi hình ảnh xuất hiện trên màn hình rồi mới chạy nhánh ‘Sau khi thấy’."
+            "Macro sẽ đứng chờ tại bước này cho tới khi hình ảnh xuất hiện trên màn hình rồi mới thực hiện mục ‘Khi tìm thấy’."
         )
         self.chk_wait_forever.setChecked(bool(ev.get("wait_forever", False)))
         form.addRow("", self.chk_wait_forever)
@@ -473,15 +510,21 @@ class ImageActionDialog(QDialog):
             self._set_status("Vui lòng chụp hoặc chọn một hình ảnh mẫu.", "error")
             return
         if self.branch_found.mode() == "run_macro" and not self.branch_found.macro_id():
-            self._set_status("Chưa có macro khác để chọn cho nhánh ‘Sau khi thấy’. Hãy tạo thêm macro hoặc chọn ‘Nhảy tới bước số…’.", "error")
+            self._set_status("Chưa có macro khác để chọn cho mục ‘Khi tìm thấy’. Hãy tạo thêm macro hoặc chọn ‘Nhảy tới bước số…’.", "error")
             return
         if (not self.chk_wait_forever.isChecked()) and self.branch_fail.mode() == "run_macro" and not self.branch_fail.macro_id():
-            self._set_status("Chưa có macro khác để chọn cho nhánh ‘Nếu không thấy’. Hãy tạo thêm macro hoặc chọn ‘Nhảy tới bước số…’.", "error")
+            self._set_status("Chưa có macro khác để chọn cho mục ‘Nếu không thấy’. Hãy tạo thêm macro hoặc chọn ‘Nhảy tới bước số…’.", "error")
             return
         self.accept()
 
     def result_event(self) -> dict:
-        on_found = self.branch_found.mode()
+        fmode = self.branch_found.mode()
+        if fmode.startswith("act:"):
+            action = fmode[4:]
+            on_found = "next"
+        else:
+            on_found = fmode
+            action = self.branch_found.click_action() if self.branch_found.click_before() else "wait_only"
         on_fail = self.branch_fail.mode()
         ev = {
             "t": "img",
@@ -490,7 +533,7 @@ class ImageActionDialog(QDialog):
             "img": self._img_b64,
             "w": self._img_w,
             "h": self._img_h,
-            "action": self.combo_action.currentData(),
+            "action": action,
             "conf": round(self.spin_conf.value() / 100.0, 2),
             "timeout": round(float(self.spin_timeout.value()), 1),
             "on_fail": on_fail,

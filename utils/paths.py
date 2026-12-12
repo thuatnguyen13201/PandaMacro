@@ -8,7 +8,7 @@ from pathlib import Path
 
 APP_NAME = "PandaMacro"
 APP_DISPLAY_NAME = "Panda Macro"
-APP_VERSION = "1.3.1"
+APP_VERSION = "1.3.2"
 
 
 def _migrate_legacy_data(new_dir: Path) -> None:

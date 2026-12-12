@@ -242,12 +242,18 @@ def test_dialogs(b64: str):
     }
     dlg = ImageActionDialog(event=ev, step_choices=steps, macro_choices=macros)
     out = dlg.result_event()
-    check("ImageActionDialog: nạp và xuất đúng nhánh on_found=run_macro, on_fail=jump & found_delay",
+    check("ImageActionDialog: gộp 1 mục Khi tìm thấy nạp/xuất đúng run_macro + click trước + found_delay",
           out["on_found"] == "run_macro" and out["found_macro"] == "m1"
           and out["found_macro_name"] == "Macro Nhánh A"
+          and out["action"] == "click_left" and dlg.branch_found.click_before()
           and out["on_fail"] == "jump" and out["fail_step"] == 2
           and out.get("found_delay") == 1.25,
-          str({k: out.get(k) for k in ("on_found", "found_macro", "found_macro_name", "on_fail", "fail_step", "found_delay")}))
+          str({k: out.get(k) for k in ("action", "on_found", "found_macro", "on_fail", "fail_step", "found_delay")}))
+    # Tắt checkbox "nhấp trước" -> xuất action=wait_only
+    dlg.branch_found.chk_click_before.setChecked(False)
+    out_noclick = dlg.result_event()
+    check("ImageActionDialog: bỏ chọn nhấp trước -> xuất action=wait_only",
+          out_noclick["action"] == "wait_only" and out_noclick["on_found"] == "run_macro")
     dlg.close()
 
     gdlg = GotoActionDialog(event={"t": "goto", "d": 50.0, "mode": "run_macro", "macro": "m2"},
