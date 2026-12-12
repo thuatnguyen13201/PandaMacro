@@ -288,6 +288,16 @@ class Player(QThread):
                 return ("end_loop",)
             raise RuntimeError(f"Không tìm thấy hình “{label}” trên màn hình (khớp ≥{int(conf * 100)}%, chờ {timeout:g} giây).")
 
+        found_delay = max(0.0, float(ev.get("found_delay", 0.0)))
+        if found_delay > 0:
+            fd_label = f"{found_delay:g}".replace(".", ",")
+            self.status_message.emit(f"Đã thấy hình “{label}”, đợi {fd_label} giây trước khi hành động…")
+            try:
+                if self._sleep_interruptible(found_delay):
+                    return None
+            finally:
+                self.status_message.emit("")
+
         cx, cy = match.center_x, match.center_y
         s = self._sender
         if action == "move":

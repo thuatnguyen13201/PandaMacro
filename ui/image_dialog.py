@@ -245,6 +245,17 @@ class ImageActionDialog(QDialog):
         self.combo_action.setCurrentIndex(idx)
         form.addRow("Khi tìm thấy:", self.combo_action)
 
+        self.spin_found_delay = QDoubleSpinBox()
+        self.spin_found_delay.setRange(0.0, 300.0)
+        self.spin_found_delay.setDecimals(2)
+        self.spin_found_delay.setSingleStep(0.5)
+        self.spin_found_delay.setSuffix(" giây")
+        self.spin_found_delay.setValue(float(ev.get("found_delay", 0.0)))
+        self.spin_found_delay.setToolTip(
+            "Sau khi tìm thấy hình ảnh, chờ thêm khoảng thời gian này rồi mới bấm chuột / chạy nhánh tiếp theo (0 = làm ngay lập tức)."
+        )
+        form.addRow("Đợi trước khi làm:", self.spin_found_delay)
+
         self.branch_found = _BranchRow(
             IMAGE_FOUND_MODES,
             default_mode=str(ev.get("on_found", "next")),
@@ -484,6 +495,9 @@ class ImageActionDialog(QDialog):
             "timeout": round(float(self.spin_timeout.value()), 1),
             "on_fail": on_fail,
         }
+        found_delay = round(float(self.spin_found_delay.value()), 2)
+        if found_delay > 0:
+            ev["found_delay"] = found_delay
         if on_found != "next":
             ev["on_found"] = on_found
         if on_found == "jump":

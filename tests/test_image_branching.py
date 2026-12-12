@@ -6,6 +6,7 @@ Chạy: python -X utf8 -W error::RuntimeWarning tests/test_image_branching.py
 from __future__ import annotations
 
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -235,17 +236,18 @@ def test_dialogs(b64: str):
 
     ev = {
         "t": "img", "d": 0.0, "label": "Nút X", "img": b64, "w": 16, "h": 16,
-        "action": "click_left", "conf": 0.85, "timeout": 2.0,
+        "action": "click_left", "conf": 0.85, "timeout": 2.0, "found_delay": 1.25,
         "on_found": "run_macro", "found_macro": "m1", "found_macro_name": "Macro Nhánh A",
         "on_fail": "jump", "fail_step": 2,
     }
     dlg = ImageActionDialog(event=ev, step_choices=steps, macro_choices=macros)
     out = dlg.result_event()
-    check("ImageActionDialog: nạp và xuất đúng nhánh on_found=run_macro & on_fail=jump",
+    check("ImageActionDialog: nạp và xuất đúng nhánh on_found=run_macro, on_fail=jump & found_delay",
           out["on_found"] == "run_macro" and out["found_macro"] == "m1"
           and out["found_macro_name"] == "Macro Nhánh A"
-          and out["on_fail"] == "jump" and out["fail_step"] == 2,
-          str({k: out.get(k) for k in ("on_found", "found_macro", "found_macro_name", "on_fail", "fail_step")}))
+          and out["on_fail"] == "jump" and out["fail_step"] == 2
+          and out.get("found_delay") == 1.25,
+          str({k: out.get(k) for k in ("on_found", "found_macro", "found_macro_name", "on_fail", "fail_step", "found_delay")}))
     dlg.close()
 
     gdlg = GotoActionDialog(event={"t": "goto", "d": 50.0, "mode": "run_macro", "macro": "m2"},
@@ -258,6 +260,61 @@ def test_dialogs(b64: str):
     gdlg.close()
 
 
+def test_found_delay(b64: str):
+    # 1. Model validate + Annotator hiển thị thời gian đợi sau khi tìm thấy
+    ev = {
+        "t": "img", "d": 0.0, "label": "Nút Xác nhận", "img": b64, "w": 16, "h": 16,
+        "action": "click_left", "conf": 0.85, "timeout": 0.0, "found_delay": 0.25,
+        "on_fail": "skip",
+    }
+    v = validate_event(ev, 0)
+    v_zero = validate_event({**ev, "found_delay": 0.0}, 0)
+    ann = Annotator()
+    _, _, desc = ann.annotate(v)
+    check("FoundDelay Model & Annotator: lưu found_delay > 0, bỏ khi = 0 và hiển thị mô tả",
+          v.get("found_delay") == 0.25 and "found_delay" not in v_zero and "0,25 giây" in desc,
+          f"desc={desc}")
+
+    # 2. Player thực sự đợi >= 0.25s sau khi thấy ảnh rồi mới bấm chuột
+    found_match = MatchResult(x=100, y=100, width=16, height=16, score=0.99)
+    t_found = {}
+    t_click = {}
+
+    class TimedSender(FakeSender):
+        def button(self, btn, down, x, y):
+            if down and "t" not in t_click:
+                t_click["t"] = time.perf_counter()
+            super().button(btn, down, x, y)
+
+    def finder_record(*_):
+        t_found["t"] = time.perf_counter()
+        return found_match
+
+    opts = PlaybackOptions(speed=1.0, repeat=1, start_delay=0, esc_emergency=False, follow_app=False)
+    p = Player([ev], opts)
+    sender = TimedSender()
+    p._sender = sender
+    p._image_finder = finder_record
+    statuses: list[str] = []
+    p.status_message.connect(statuses.append)
+    p.start()
+    p.wait(5000)
+    QApplication.processEvents()
+    waited = t_click.get("t", 0.0) - t_found.get("t", 0.0)
+    has_wait_status = any("đợi 0,25 giây" in s for s in statuses)
+    check("FoundDelay Player: đợi đúng khoảng thời gian sau khi thấy ảnh rồi mới bấm",
+          0.22 <= waited <= 0.65 and has_wait_status and len(sender.log) == 2,
+          f"waited={waited:.3f}s, statuses={statuses}")
+
+    # 3. Khi KHÔNG thấy ảnh thì KHÔNG đợi found_delay
+    t0 = time.perf_counter()
+    log_nf, _, r_nf, f_nf, _ = _run_player([ev], lambda *_: None)
+    dt_nf = time.perf_counter() - t0
+    check("FoundDelay Player: không đợi found_delay khi không tìm thấy ảnh",
+          dt_nf < 0.15 and log_nf == [] and r_nf == ["done"] and not f_nf,
+          f"dt={dt_nf:.3f}s")
+
+
 def main():
     app = QApplication(sys.argv)
     b64 = _make_sample_b64()
@@ -265,6 +322,7 @@ def main():
     test_player_if_else_jump(b64)
     test_player_if_else_submacros(b64)
     test_dialogs(b64)
+    test_found_delay(b64)
     failed = [r for r in RESULTS if not r[1]]
     print(f"\nKết quả: {len(RESULTS) - len(failed)}/{len(RESULTS)} đạt")
     sys.exit(1 if failed else 0)

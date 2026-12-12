@@ -182,6 +182,9 @@ def validate_event(ev, index: int) -> dict:
             out["action"] = action
             out["conf"] = round(min(max(float(ev.get("conf", 0.85)), 0.5), 1.0), 2)
             out["timeout"] = round(min(max(float(ev.get("timeout", 10.0)), 0.0), 300.0), 1)
+            found_delay = round(min(max(float(ev.get("found_delay", 0.0)), 0.0), 300.0), 2)
+            if found_delay > 0:
+                out["found_delay"] = found_delay
             out["on_fail"] = on_fail
             if on_found != "next":
                 out["on_found"] = on_found
@@ -355,14 +358,18 @@ class Annotator:
                     branches.append("Không thấy → hết vòng")
 
             branch_txt = f"  |  {' ; '.join(branches)}" if branches else ""
+            fdelay = float(ev.get("found_delay", 0.0))
+            fd_txt = f"đợi {format_seconds_vi(fdelay * 1000)} rồi " if fdelay > 0 else ""
             if ev.get("wait_forever"):
                 if act_key == "wait_only":
-                    return now, "Chờ hình ảnh", f"{label} → Chờ tới khi xuất hiện (≥{conf}%{reg_txt}){branch_txt}"
-                return now, "Chờ hình ảnh", f"{label} → Chờ xuất hiện rồi {act.lower()} (≥{conf}%{reg_txt}){branch_txt}"
+                    extra = f", đợi {format_seconds_vi(fdelay * 1000)}" if fdelay > 0 else ""
+                    return now, "Chờ hình ảnh", f"{label} → Chờ tới khi xuất hiện{extra} (≥{conf}%{reg_txt}){branch_txt}"
+                return now, "Chờ hình ảnh", f"{label} → Chờ xuất hiện, {fd_txt}{act.lower()} (≥{conf}%{reg_txt}){branch_txt}"
             timeout = float(ev.get("timeout", 10.0))
             t_txt = "quét 1 lần" if timeout <= 0 else f"chờ {timeout:g}s"
             kind = "Rẽ nhánh ảnh" if branches else ("Chờ hình ảnh" if act_key == "wait_only" else "Tìm hình ảnh")
-            return now, kind, f"{label} → {act} (≥{conf}%, {t_txt}{reg_txt}){branch_txt}"
+            act_desc = f"Đợi {format_seconds_vi(fdelay * 1000)} rồi {act.lower()}" if fdelay > 0 else act
+            return now, kind, f"{label} → {act_desc} (≥{conf}%, {t_txt}{reg_txt}){branch_txt}"
         if t == "goto":
             mode = ev.get("mode", "jump")
             if mode == "jump":
