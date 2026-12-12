@@ -35,6 +35,7 @@ class UpdateDialog(QDialog):
         self._release: ReleaseInfo | None = cached_release
         self._checker: UpdateChecker | None = None
         self._downloader: UpdateDownloader | None = None
+        self.restart_pending: bool = False
 
         root = QVBoxLayout(self)
         root.setContentsMargins(18, 18, 18, 14)
@@ -184,9 +185,9 @@ class UpdateDialog(QDialog):
         if getattr(sys, "frozen", False):
             try:
                 if launch_self_replace(path):
+                    self.restart_pending = True
                     self._set_status("Tải xong! Đang khởi động lại để cập nhật phiên bản mới…", "ok")
                     self.accept()
-                    self.restart_requested.emit()
                     return
             except OSError as exc:
                 self._set_status(f"Đã tải file tại {path} nhưng không thể tự thay thế: {exc}", "error")

@@ -290,6 +290,54 @@ def download_release(
     return dest_path
 
 
+def _build_replace_script(current_exe: Path, new_exe: Path, launch_after: bool = True) -> str:
+    """Sinh nội dung file .cmd tự thay thế EXE an toàn (CRLF, không dùng tasklist/find)."""
+    bak = current_exe.with_suffix(current_exe.suffix + ".bak")
+    lines = [
+        "@echo off",
+        "chcp 65001 >nul",
+        "setlocal",
+        f'set "CUR={current_exe}"',
+        f'set "NEW={new_exe}"',
+        f'set "BAK={bak}"',
+        'set "_MEIPASS2="',
+        'set "_PYI_APPLICATION_HOME_DIR="',
+        'set "_PYI_ARCHIVE_FILE="',
+        'set "_PYI_PARENT_PROCESS_LEVEL="',
+        'set "_PYI_SPLASH_IPC="',
+        'set "PYINSTALLER_RESET_ENVIRONMENT=1"',
+        "for /L %%I in (1,1,40) do (",
+        '  if exist "%BAK%" del /f /q "%BAK%" >nul 2>&1',
+        '  move /y "%CUR%" "%BAK%" >nul 2>&1',
+        '  if not exist "%CUR%" goto COPY_NEW',
+        "  ping -n 2 127.0.0.1 >nul",
+        ")",
+        "goto CLEANUP",
+        ":COPY_NEW",
+        'copy /y "%NEW%" "%CUR%" >nul 2>&1',
+        "if errorlevel 1 (",
+        '  if exist "%BAK%" move /y "%BAK%" "%CUR%" >nul 2>&1',
+        "  goto CLEANUP",
+        ")",
+        'del /f /q "%NEW%" >nul 2>&1',
+        'del /f /q "%BAK%" >nul 2>&1',
+    ]
+    if launch_after:
+        lines.append('start "" "%CUR%"')
+    lines += [
+        ":CLEANUP",
+        '(goto) 2>nul & del "%~f0"',
+    ]
+    return "\r\n".join(lines) + "\r\n"
+
+
+def _clean_updater_env() -> dict[str, str]:
+    """Xóa biến môi trường nội bộ PyInstaller để bản EXE mới giải nén sạch hoàn toàn."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("_PYI_", "_MEIPASS"))}
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    return env
+
+
 def launch_self_replace(downloaded_exe: Path) -> bool:
     """Khi đang chạy file EXE đóng gói: tạo script thay thế bản cũ và khởi động lại.
 
@@ -302,37 +350,18 @@ def launch_self_replace(downloaded_exe: Path) -> bool:
     new_exe = downloaded_exe.resolve()
     pid = os.getpid()
     script = Path(tempfile.gettempdir()) / f"pandamacro_update_{pid}.cmd"
-    bak = current_exe.with_suffix(current_exe.suffix + ".bak")
-    # Dùng CRLF chuẩn Windows Batch, chờ tiến trình cũ thoát rồi mới thay thế an toàn.
-    lines = [
-        "@echo off",
-        "chcp 65001 >nul",
-        "setlocal",
-        f'set "PID={pid}"',
-        f'set "CUR={current_exe}"',
-        f'set "NEW={new_exe}"',
-        f'set "BAK={bak}"',
-        "for /L %%I in (1,1,30) do (",
-        '  tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul',
-        "  if errorlevel 1 goto REPLACE",
-        "  ping -n 1 -w 500 127.0.0.1 >nul",
-        ")",
-        ":REPLACE",
-        'if exist "%BAK%" del /f /q "%BAK%" >nul 2>&1',
-        'move /y "%CUR%" "%BAK%" >nul 2>&1',
-        'move /y "%NEW%" "%CUR%" >nul 2>&1',
-        "if errorlevel 1 (",
-        '  if exist "%BAK%" move /y "%BAK%" "%CUR%" >nul 2>&1',
-        "  goto CLEANUP",
-        ")",
-        'if exist "%BAK%" del /f /q "%BAK%" >nul 2>&1',
-        'start "" "%CUR%"',
-        ":CLEANUP",
-        '(goto) 2>nul & del "%~f0"',
-    ]
-    script.write_bytes(("\r\n".join(lines) + "\r\n").encode("utf-8"))
-    creationflags = 0x08000000 | 0x00000008  # CREATE_NO_WINDOW | DETACHED_PROCESS
-    subprocess.Popen(["cmd.exe", "/c", str(script)], creationflags=creationflags, close_fds=True)
+    script.write_bytes(_build_replace_script(current_exe, new_exe, launch_after=True).encode("utf-8"))
+    # Chỉ dùng CREATE_NO_WINDOW (không ghép DETACHED_PROCESS để tránh Windows bật cửa sổ đen cho lệnh con).
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    subprocess.Popen(
+        ["cmd.exe", "/c", str(script)],
+        creationflags=creationflags,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=_clean_updater_env(),
+        close_fds=True,
+    )
     return True
 
 

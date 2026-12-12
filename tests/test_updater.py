@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 import sys
 import tempfile
 import threading
@@ -20,8 +21,8 @@ from PySide6.QtWidgets import QApplication
 
 from settings.settings import Settings
 from ui.update_dialog import UpdateDialog
-from utils.updater import (ReleaseInfo, UpdateError, check_for_update, download_release, is_newer,
-                           normalize_source_url, parse_release_payload, parse_version)
+from utils.updater import (ReleaseInfo, UpdateError, _build_replace_script, _clean_updater_env, check_for_update,
+                           download_release, is_newer, normalize_source_url, parse_release_payload, parse_version)
 
 RESULTS: list[tuple[str, bool]] = []
 
@@ -142,10 +143,58 @@ def test_wininet_local_server():
         srv.server_close()
 
 
+def test_self_replace_script():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        cur = root / "old_dir" / "PandaMacro.exe"
+        new = root / "new_dir" / "PandaMacro-9.9.9.exe"
+        cur.parent.mkdir(parents=True, exist_ok=True)
+        new.parent.mkdir(parents=True, exist_ok=True)
+        cur.write_bytes(b"MZ_OLD_VERSION")
+        new.write_bytes(b"MZ_NEW_VERSION_134")
+
+        content = _build_replace_script(cur, new, launch_after=False)
+        check("Script cập nhật: không còn dùng tasklist/find và xóa biến _PYI_",
+              "tasklist" not in content and "find " not in content
+              and "PYINSTALLER_RESET_ENVIRONMENT=1" in content
+              and "\r\n" in content)
+
+        script = root / "run_replace.cmd"
+        script.write_bytes(content.encode("utf-8"))
+        # Giả lập giữ khóa file trong 0.5 giây rồi mới nhả (như tiến trình cũ đang thoát)
+        f_lock = cur.open("rb")
+        try:
+            proc = subprocess.Popen(
+                ["cmd.exe", "/c", str(script)],
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env=_clean_updater_env(),
+                close_fds=True,
+            )
+            time.sleep(0.5)
+        finally:
+            f_lock.close()
+
+        deadline = time.perf_counter() + 8.0
+        while time.perf_counter() < deadline:
+            if cur.exists() and cur.read_bytes() == b"MZ_NEW_VERSION_134" and not new.exists():
+                break
+            time.sleep(0.1)
+        proc.wait(timeout=5)
+        bak = cur.with_suffix(".exe.bak")
+        check("Thay file thực tế bằng .cmd ẩn: đợi nhả khóa, thay đúng bản mới & dọn sạch file tạm",
+              cur.exists() and cur.read_bytes() == b"MZ_NEW_VERSION_134"
+              and not new.exists() and not bak.exists() and not script.exists(),
+              f"cur={cur.read_bytes() if cur.exists() else None}, new={new.exists()}, bak={bak.exists()}")
+
+
 def main():
     app = QApplication(sys.argv)
     test_version_and_parsing()
     test_wininet_local_server()
+    test_self_replace_script()
     failed = [r for r in RESULTS if not r[1]]
     print(f"\nKết quả: {len(RESULTS) - len(failed)}/{len(RESULTS)} đạt")
     sys.exit(1 if failed else 0)

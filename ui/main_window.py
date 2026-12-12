@@ -5,6 +5,8 @@ kết nối các bộ máy với giao diện và quản lý trạng thái.
 """
 from __future__ import annotations
 
+import os
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -1450,8 +1452,10 @@ class MainWindow(QMainWindow):
             self.toast_msg("Hãy dừng ghi hoặc phát lại trước khi kiểm tra cập nhật.", "warning")
             return
         dlg = UpdateDialog(self.settings, cached_release=self._available_release, parent=self)
-        dlg.restart_requested.connect(self._restart_for_update)
         dlg.exec()
+        if getattr(dlg, "restart_pending", False):
+            self._restart_for_update()
+            return
         if dlg._release is not None and is_newer(dlg._release.version, APP_VERSION):
             self._available_release = dlg._release
             self.titlebar.set_update_available(dlg._release.version)
@@ -1462,6 +1466,10 @@ class MainWindow(QMainWindow):
     def _restart_for_update(self) -> None:
         self.shutdown()
         QApplication.instance().quit()
+        # Hẹn giờ thoát dứt khoát nếu còn luồng nền níu tiến trình, để script cập nhật thay thế EXE ngay.
+        t = threading.Timer(0.8, lambda: os._exit(0))
+        t.daemon = True
+        t.start()
 
     def _on_screen_changed(self, *_):
         if self.state in PLAYING_STATES:
